@@ -19,9 +19,12 @@ import android.widget.Toast;
 import org.json.JSONObject;
 import org.vosk.Model;
 import org.vosk.Recognizer;
-import org.vosk.android.StorageService;
 
 import java.io.BufferedReader;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.util.HashMap;
 import java.util.Locale;
@@ -196,34 +199,62 @@ public class MainActivity extends Activity {
     }
 
     private void loadVosk() {
-        StorageService.unpack(this, "model-cn", "model",
-                new StorageService.ModelListener() {
-                    @Override
-                    public void onComplete(Model model) {
-                        voskModel = model;
-                        runOnUiThread(new Runnable() {
-                            @Override
-                            public void run() {
-                                talk.setText("点击说话（中文）");
-                                talk.setEnabled(true);
-                            }
-                        });
-                    }
-                },
-                new StorageService.OnErrorListener() {
-                    @Override
-                    public void onError(Exception e) {
-                        runOnUiThread(new Runnable() {
-                            @Override
-                            public void run() {
-                                talk.setText("语音模型加载失败");
-                                Toast.makeText(MainActivity.this,
-                                        "模型加载失败: " + e.getMessage(),
-                                        Toast.LENGTH_LONG).show();
-                            }
-                        });
-                    }
-                });
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    File dir = prepareModel();
+                    voskModel = new Model(dir.getAbsolutePath());
+                    runOnUiThread(new Runnable() {
+                        @Override
+                        public void run() {
+                            talk.setText("点击说话（中文）");
+                            talk.setEnabled(true);
+                        }
+                    });
+                } catch (final Exception e) {
+                    runOnUiThread(new Runnable() {
+                        @Override
+                        public void run() {
+                            talk.setText("语音模型加载失败");
+                            Toast.makeText(MainActivity.this,
+                                    "模型加载失败: " + e.getMessage(),
+                                    Toast.LENGTH_LONG).show();
+                        }
+                    });
+                }
+            }
+        }).start();
+    }
+
+    private File prepareModel() throws IOException {
+        File dir = new File(getFilesDir(), "model-cn");
+        File marker = new File(dir, "conf/mfcc.conf");
+        if (marker.exists()) {
+            return dir;
+        }
+        copyAssetDir("model-cn", dir);
+        return dir;
+    }
+
+    private void copyAssetDir(String assetPath, File dest) throws IOException {
+        String[] list = getAssets().list(assetPath);
+        if (list == null || list.length == 0) {
+            InputStream in = getAssets().open(assetPath);
+            FileOutputStream out = new FileOutputStream(dest);
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = in.read(buf)) > 0) {
+                out.write(buf, 0, n);
+            }
+            in.close();
+            out.close();
+            return;
+        }
+        dest.mkdirs();
+        for (String name : list) {
+            copyAssetDir(assetPath + "/" + name, new File(dest, name));
+        }
     }
 
     private void startRec() {
