@@ -10,8 +10,8 @@ android {
         applicationId "com.sunkaiwei.translator"
         minSdk 23
         targetSdk 34
-        versionCode 3
-        versionName "3.0"
+        versionCode 5
+        versionName "5.0"
     }
 
     signingConfigs {
@@ -45,11 +45,10 @@ android {
     }
 
     aaptOptions {
-        noCompress 'onnx', 'txt', 'bin', 'fst', 'mdl', 'int'
+        noCompress 'onnx', 'txt'
     }
 }
 
 dependencies {
-    implementation 'com.alphacephei:vosk-android:0.3.47@aar'
-    implementation 'net.java.dev.jna:jna:5.13.0@aar'
+    implementation(name: 'sherpa-onnx-2.0.4', ext: 'aar')
 }

@@ -16,15 +16,16 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
-import org.json.JSONObject;
-import org.vosk.Model;
-import org.vosk.Recognizer;
+import com.k2fsa.sherpa.onnx.FeatureConfig;
+import com.k2fsa.sherpa.onnx.OfflineModelConfig;
+import com.k2fsa.sherpa.onnx.OfflineRecognizer;
+import com.k2fsa.sherpa.onnx.OfflineRecognizerConfig;
+import com.k2fsa.sherpa.onnx.OfflineSenseVoiceModelConfig;
+import com.k2fsa.sherpa.onnx.OfflineStream;
 
 import java.io.BufferedReader;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
-import java.io.FileOutputStream;
-import java.io.IOException;
-import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.util.HashMap;
 import java.util.Locale;
@@ -36,6 +37,7 @@ public class MainActivity extends Activity {
 
     private TextView zhText;
     private TextView viText;
+    private TextView sub;
     private EditText manualInput;
     private Button talk;
     private TextToSpeech tts;
@@ -45,7 +47,7 @@ public class MainActivity extends Activity {
     private final Map<String, String> dict = new HashMap<>();
     private int maxKeyLen = 1;
 
-    private Model voskModel = null;
+    private OfflineRecognizer recognizer = null;
     private volatile boolean recording = false;
 
     @Override
@@ -63,12 +65,8 @@ public class MainActivity extends Activity {
         title.setTextSize(24);
         root.addView(title);
 
-        TextView sub = new TextView(this);
-        File extDir = getExternalFilesDir(null);
-        boolean bigModel = extDir != null
-                && new File(new File(extDir, "model-cn"), "conf/mfcc.conf").exists();
-        sub.setText("词库 " + dict.size() + " 条 · "
-                + (bigModel ? "大模型" : "小模型") + " · 无需网络");
+        sub = new TextView(this);
+        sub.setText("词库 " + dict.size() + " 条 · 加载模型中…");
         sub.setTextSize(12);
         sub.setTextColor(0xFF888888);
         root.addView(sub);
@@ -199,28 +197,56 @@ public class MainActivity extends Activity {
             }
         });
 
-        loadVosk();
+        loadModel();
     }
 
-    private void loadVosk() {
+    private File modelDir() {
+        return new File(getExternalFilesDir(null), "sensevoice");
+    }
+
+    private void loadModel() {
+        final File dir = modelDir();
+        final File model = new File(dir, "model.int8.onnx");
+        final File tokens = new File(dir, "tokens.txt");
+        if (!model.exists() || !tokens.exists()) {
+            talk.setText("缺少语音模型");
+            sub.setText("把 model.int8.onnx 和 tokens.txt 放进:\n"
+                    + dir.getAbsolutePath());
+            return;
+        }
         new Thread(new Runnable() {
             @Override
             public void run() {
                 try {
-                    File dir = prepareModel();
-                    voskModel = new Model(dir.getAbsolutePath());
+                    OfflineRecognizerConfig config = new OfflineRecognizerConfig();
+                    config.setFeatConfig(new FeatureConfig(16000, 80, 0f));
+                    OfflineModelConfig mc = new OfflineModelConfig();
+                    OfflineSenseVoiceModelConfig sv = new OfflineSenseVoiceModelConfig();
+                    sv.setModel(model.getAbsolutePath());
+                    sv.setLanguage("zh");
+                    sv.setUseInverseTextNormalization(true);
+                    mc.setSenseVoice(sv);
+                    mc.setTokens(tokens.getAbsolutePath());
+                    mc.setNumThreads(2);
+                    mc.setProvider("cpu");
+                    config.setModelConfig(mc);
+                    config.setDecodingMethod("greedy_search");
+                    recognizer = new OfflineRecognizer(getAssets(), config);
                     runOnUiThread(new Runnable() {
                         @Override
                         public void run() {
                             talk.setText("点击说话（中文）");
                             talk.setEnabled(true);
+                            sub.setText("词库 " + dict.size()
+                                    + " 条 · SenseVoice · 无需网络");
                         }
                     });
                 } catch (final Exception e) {
                     runOnUiThread(new Runnable() {
                         @Override
                         public void run() {
-                            talk.setText("语音模型加载失败");
+                            talk.setText("模型加载失败");
+                            sub.setText("模型加载失败: " + e.getMessage());
                             Toast.makeText(MainActivity.this,
                                     "模型加载失败: " + e.getMessage(),
                                     Toast.LENGTH_LONG).show();
@@ -231,49 +257,9 @@ public class MainActivity extends Activity {
         }).start();
     }
 
-    private File prepareModel() throws IOException {
-        // 优先使用外部目录里的大模型（可通过 USB 直接拷入）
-        File ext = getExternalFilesDir(null);
-        if (ext != null) {
-            File extModel = new File(ext, "model-cn");
-            if (new File(extModel, "conf/mfcc.conf").exists()) {
-                android.util.Log.i("TRANS", "use external model " + extModel);
-                return extModel;
-            }
-        }
-        // 回退到内置小模型
-        File dir = new File(getFilesDir(), "model-cn");
-        File marker = new File(dir, "conf/mfcc.conf");
-        if (marker.exists()) {
-            return dir;
-        }
-        copyAssetDir("model-cn", dir);
-        return dir;
-    }
-
-    private void copyAssetDir(String assetPath, File dest) throws IOException {
-        String[] list = getAssets().list(assetPath);
-        if (list == null || list.length == 0) {
-            InputStream in = getAssets().open(assetPath);
-            FileOutputStream out = new FileOutputStream(dest);
-            byte[] buf = new byte[8192];
-            int n;
-            while ((n = in.read(buf)) > 0) {
-                out.write(buf, 0, n);
-            }
-            in.close();
-            out.close();
-            return;
-        }
-        dest.mkdirs();
-        for (String name : list) {
-            copyAssetDir(assetPath + "/" + name, new File(dest, name));
-        }
-    }
-
     private void startRec() {
-        if (voskModel == null) {
-            Toast.makeText(this, "模型还在加载", Toast.LENGTH_SHORT).show();
+        if (recognizer == null) {
+            Toast.makeText(this, "模型还没就绪", Toast.LENGTH_SHORT).show();
             return;
         }
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO)
@@ -288,7 +274,7 @@ public class MainActivity extends Activity {
             @Override
             public void run() {
                 AudioRecord ar = null;
-                Recognizer rec = null;
+                ByteArrayOutputStream baos = new ByteArrayOutputStream();
                 String text = "";
                 try {
                     int rate = 16000;
@@ -301,19 +287,28 @@ public class MainActivity extends Activity {
                     ar = new AudioRecord(MediaRecorder.AudioSource.MIC, rate,
                             AudioFormat.CHANNEL_IN_MONO,
                             AudioFormat.ENCODING_PCM_16BIT, bufSize * 2);
-                    rec = new Recognizer(voskModel, rate);
                     ar.startRecording();
                     byte[] buf = new byte[4096];
                     while (recording) {
                         int n = ar.read(buf, 0, buf.length);
                         if (n > 0) {
-                            rec.acceptWaveForm(buf, n);
+                            baos.write(buf, 0, n);
                         }
                     }
-                    JSONObject j = new JSONObject(rec.getFinalResult());
-                    text = j.optString("text", "").replace(" ", "");
+                    byte[] raw = baos.toByteArray();
+                    float[] samples = new float[raw.length / 2];
+                    for (int i = 0; i < samples.length; i++) {
+                        short s = (short) ((raw[2 * i] & 0xFF)
+                                | (raw[2 * i + 1] << 8));
+                        samples[i] = s / 32768.0f;
+                    }
+                    OfflineStream stream = recognizer.createStream();
+                    stream.acceptWaveform(samples, 16000);
+                    recognizer.decode(stream);
+                    text = recognizer.getResult(stream).getText();
+                    stream.release();
+                    text = text.replaceAll("<\\|[^|]*\\|>", "").trim();
                 } catch (Exception e) {
-                    text = "";
                     android.util.Log.e("TRANS", "rec err", e);
                 } finally {
                     if (ar != null) {
@@ -322,9 +317,6 @@ public class MainActivity extends Activity {
                         } catch (Exception ignored) {
                         }
                         ar.release();
-                    }
-                    if (rec != null) {
-                        rec.close();
                     }
                 }
                 final String result = text;
@@ -406,8 +398,8 @@ public class MainActivity extends Activity {
             int bl = 0;
             int maxLen = Math.min(maxKeyLen, t.length() - i);
             for (int len = maxLen; len >= 1; len--) {
-                String sub = t.substring(i, i + len);
-                String v = dict.get(sub);
+                String sub2 = t.substring(i, i + len);
+                String v = dict.get(sub2);
                 if (v != null) {
                     best = v;
                     bl = len;
@@ -460,6 +452,9 @@ public class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         recording = false;
+        if (recognizer != null) {
+            recognizer.release();
+        }
         if (tts != null) {
             tts.shutdown();
         }
