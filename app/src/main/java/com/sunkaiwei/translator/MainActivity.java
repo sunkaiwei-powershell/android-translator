@@ -64,7 +64,11 @@ public class MainActivity extends Activity {
         root.addView(title);
 
         TextView sub = new TextView(this);
-        sub.setText("词库 " + dict.size() + " 条 · 语音本地识别 · 无需网络");
+        File extDir = getExternalFilesDir(null);
+        boolean bigModel = extDir != null
+                && new File(new File(extDir, "model-cn"), "conf/mfcc.conf").exists();
+        sub.setText("词库 " + dict.size() + " 条 · "
+                + (bigModel ? "大模型" : "小模型") + " · 无需网络");
         sub.setTextSize(12);
         sub.setTextColor(0xFF888888);
         root.addView(sub);
@@ -228,6 +232,16 @@ public class MainActivity extends Activity {
     }
 
     private File prepareModel() throws IOException {
+        // 优先使用外部目录里的大模型（可通过 USB 直接拷入）
+        File ext = getExternalFilesDir(null);
+        if (ext != null) {
+            File extModel = new File(ext, "model-cn");
+            if (new File(extModel, "conf/mfcc.conf").exists()) {
+                android.util.Log.i("TRANS", "use external model " + extModel);
+                return extModel;
+            }
+        }
+        // 回退到内置小模型
         File dir = new File(getFilesDir(), "model-cn");
         File marker = new File(dir, "conf/mfcc.conf");
         if (marker.exists()) {
