@@ -10,13 +10,26 @@ android {
         applicationId "com.sunkaiwei.translator"
         minSdk 23
         targetSdk 34
-        versionCode 2
-        versionName "2.0"
+        versionCode 3
+        versionName "3.0"
+    }
+
+    signingConfigs {
+        fixed {
+            storeFile file("keystore.jks")
+            storePassword "translator123"
+            keyAlias "translator"
+            keyPassword "translator123"
+        }
     }
 
     buildTypes {
+        debug {
+            signingConfig signingConfigs.fixed
+        }
         release {
             minifyEnabled false
+            signingConfig signingConfigs.fixed
         }
     }
 

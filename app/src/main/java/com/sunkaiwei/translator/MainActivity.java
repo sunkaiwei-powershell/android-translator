@@ -148,7 +148,7 @@ public class MainActivity extends Activity {
                 LinearLayout.LayoutParams.WRAP_CONTENT, 1));
 
         TextView manualLabel = new TextView(this);
-        manualLabel.setText("也可以手动输入中文");
+        manualLabel.setText("识别结果在这里，可修改；改完点翻译");
         manualLabel.setTextSize(12);
         manualLabel.setTextColor(0xFF888888);
         LinearLayout.LayoutParams lp4 = new LinearLayout.LayoutParams(
@@ -183,12 +183,12 @@ public class MainActivity extends Activity {
             @Override
             public void onInit(int status) {
                 if (status == TextToSpeech.SUCCESS) {
-                    int r = tts.setLanguage(new Locale("vi", "VN"));
-                    ttsReady = (r != TextToSpeech.LANG_MISSING_DATA
-                            && r != TextToSpeech.LANG_NOT_SUPPORTED);
+                    tts.setLanguage(new Locale("vi", "VN"));
+                    Locale cur = tts.getLanguage();
+                    ttsReady = cur != null && "vi".equals(cur.getLanguage());
                     if (!ttsReady) {
                         Toast.makeText(MainActivity.this,
-                                "系统缺少越南语语音包，只能看文字",
+                                "没有越南语语音包，朗读已关闭（避免读成拼音）",
                                 Toast.LENGTH_LONG).show();
                     }
                 }
@@ -320,6 +320,7 @@ public class MainActivity extends Activity {
                         talk.setText("点击说话（中文）");
                         if (result.length() > 0) {
                             zhText.setText(result);
+                            manualInput.setText(result);
                             translate(result);
                         } else {
                             Toast.makeText(MainActivity.this,
