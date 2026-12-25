@@ -15,15 +15,12 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
-import org.json.JSONObject;
-
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
-import java.net.HttpURLConnection;
-import java.net.URL;
-import java.net.URLEncoder;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.Locale;
+import java.util.Map;
 
 public class MainActivity extends Activity {
 
@@ -37,18 +34,29 @@ public class MainActivity extends Activity {
     private boolean ttsReady = false;
     private String lastVi = "";
 
+    private final Map<String, String> dict = new HashMap<>();
+    private int maxKeyLen = 1;
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+
+        loadDict();
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setPadding(48, 72, 48, 48);
 
         TextView title = new TextView(this);
-        title.setText("中越随身翻译");
+        title.setText("中越随身翻译（离线）");
         title.setTextSize(24);
         root.addView(title);
+
+        TextView sub = new TextView(this);
+        sub.setText("词库 " + dict.size() + " 条 · 无需网络");
+        sub.setTextSize(12);
+        sub.setTextColor(0xFF888888);
+        root.addView(sub);
 
         Button talk = new Button(this);
         talk.setText("点击说话（中文）");
@@ -172,6 +180,92 @@ public class MainActivity extends Activity {
         });
     }
 
+    private void loadDict() {
+        try {
+            BufferedReader r = new BufferedReader(
+                    new InputStreamReader(getAssets().open("dict.tsv"), "UTF-8"));
+            String line;
+            while ((line = r.readLine()) != null) {
+                int tab = line.indexOf('\t');
+                if (tab <= 0) {
+                    continue;
+                }
+                String k = line.substring(0, tab).trim();
+                String v = line.substring(tab + 1).trim();
+                if (k.length() > 0 && v.length() > 0) {
+                    dict.put(k, v);
+                    if (k.length() > maxKeyLen) {
+                        maxKeyLen = k.length();
+                    }
+                }
+            }
+            r.close();
+        } catch (Exception e) {
+            Toast.makeText(this, "词典加载失败: " + e.getMessage(),
+                    Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private String translateOffline(String raw) {
+        String t = raw.trim();
+        String[] punct = {"？", "?", "！", "!", "。", ".", "，", ",", "、", " "};
+        for (String p : punct) {
+            t = t.replace(p, "");
+        }
+        if (t.length() == 0) {
+            return "";
+        }
+        String exact = dict.get(t);
+        if (exact != null) {
+            return exact;
+        }
+
+        StringBuilder sb = new StringBuilder();
+        int i = 0;
+        int unknown = 0;
+        while (i < t.length()) {
+            String best = null;
+            int bl = 0;
+            int maxLen = Math.min(maxKeyLen, t.length() - i);
+            for (int len = maxLen; len >= 1; len--) {
+                String sub = t.substring(i, i + len);
+                String v = dict.get(sub);
+                if (v != null) {
+                    best = v;
+                    bl = len;
+                    break;
+                }
+            }
+            if (best != null) {
+                if (sb.length() > 0) {
+                    sb.append(" ");
+                }
+                sb.append(best);
+                i += bl;
+            } else {
+                sb.append(t.charAt(i));
+                i++;
+                unknown++;
+            }
+        }
+        String out = sb.toString().trim();
+        if (out.length() == 0) {
+            return "（词库中没有这句）";
+        }
+        if (unknown * 2 > t.length()) {
+            return out + "\n\n（离线词典直译，仅供参考）";
+        }
+        return out;
+    }
+
+    private void translate(String text) {
+        String out = translateOffline(text);
+        viText.setText(out);
+        if (out.length() > 0 && !out.startsWith("（词库中没有")) {
+            lastVi = out.replace("\n\n（离线词典直译，仅供参考）", "");
+        }
+    }
+
     private void startSpeech() {
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO)
                 != PackageManager.PERMISSION_GRANTED) {
@@ -211,50 +305,6 @@ public class MainActivity extends Activity {
                 translate(text);
             }
         }
-    }
-
-    private void translate(final String text) {
-        viText.setText("翻译中...");
-        new Thread(new Runnable() {
-            @Override
-            public void run() {
-                String out;
-                try {
-                    String url = "https://api.mymemory.translated.net/get?q="
-                            + URLEncoder.encode(text, "UTF-8")
-                            + "&langpair=zh-CN|vi";
-                    HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
-                    c.setConnectTimeout(10000);
-                    c.setReadTimeout(10000);
-                    c.setRequestProperty("User-Agent", "Mozilla/5.0");
-                    BufferedReader r = new BufferedReader(
-                            new InputStreamReader(c.getInputStream(), "UTF-8"));
-                    StringBuilder sb = new StringBuilder();
-                    String line;
-                    while ((line = r.readLine()) != null) {
-                        sb.append(line);
-                    }
-                    r.close();
-                    JSONObject j = new JSONObject(sb.toString());
-                    out = j.getJSONObject("responseData").optString("translatedText", "");
-                    out = out.replace("&quot;", "\"")
-                            .replace("&#39;", "'")
-                            .replace("&amp;", "&");
-                } catch (Exception e) {
-                    out = "翻译失败：" + e.getMessage();
-                }
-                final String result = out;
-                runOnUiThread(new Runnable() {
-                    @Override
-                    public void run() {
-                        viText.setText(result);
-                        if (result.length() > 0 && !result.startsWith("翻译失败")) {
-                            lastVi = result;
-                        }
-                    }
-                });
-            }
-        }).start();
     }
 
     private void speakVi() {
