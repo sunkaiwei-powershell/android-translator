@@ -2,10 +2,11 @@ package com.sunkaiwei.translator;
 
 import android.Manifest;
 import android.app.Activity;
-import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.media.AudioFormat;
+import android.media.AudioRecord;
+import android.media.MediaRecorder;
 import android.os.Bundle;
-import android.speech.RecognizerIntent;
 import android.speech.tts.TextToSpeech;
 import android.view.View;
 import android.widget.Button;
@@ -15,27 +16,34 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import org.json.JSONObject;
+import org.vosk.Model;
+import org.vosk.Recognizer;
+import org.vosk.android.StorageService;
+
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
-import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
 
 public class MainActivity extends Activity {
 
-    private static final int REQ_SPEECH = 1001;
     private static final int REQ_AUDIO_PERM = 1002;
 
     private TextView zhText;
     private TextView viText;
     private EditText manualInput;
+    private Button talk;
     private TextToSpeech tts;
     private boolean ttsReady = false;
     private String lastVi = "";
 
     private final Map<String, String> dict = new HashMap<>();
     private int maxKeyLen = 1;
+
+    private Model voskModel = null;
+    private volatile boolean recording = false;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -53,14 +61,15 @@ public class MainActivity extends Activity {
         root.addView(title);
 
         TextView sub = new TextView(this);
-        sub.setText("词库 " + dict.size() + " 条 · 无需网络");
+        sub.setText("词库 " + dict.size() + " 条 · 语音本地识别 · 无需网络");
         sub.setTextSize(12);
         sub.setTextColor(0xFF888888);
         root.addView(sub);
 
-        Button talk = new Button(this);
-        talk.setText("点击说话（中文）");
+        talk = new Button(this);
+        talk.setText("加载语音模型…");
         talk.setTextSize(20);
+        talk.setEnabled(false);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, 180);
         lp.topMargin = 36;
@@ -68,7 +77,11 @@ public class MainActivity extends Activity {
         talk.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                startSpeech();
+                if (recording) {
+                    stopRec();
+                } else {
+                    startRec();
+                }
             }
         });
 
@@ -132,7 +145,7 @@ public class MainActivity extends Activity {
                 LinearLayout.LayoutParams.WRAP_CONTENT, 1));
 
         TextView manualLabel = new TextView(this);
-        manualLabel.setText("语音识别不可用时手动输入");
+        manualLabel.setText("也可以手动输入中文");
         manualLabel.setTextSize(12);
         manualLabel.setTextColor(0xFF888888);
         LinearLayout.LayoutParams lp4 = new LinearLayout.LayoutParams(
@@ -178,6 +191,125 @@ public class MainActivity extends Activity {
                 }
             }
         });
+
+        loadVosk();
+    }
+
+    private void loadVosk() {
+        StorageService.unpack(this, "model-cn", "model",
+                new StorageService.ModelListener() {
+                    @Override
+                    public void onComplete(Model model) {
+                        voskModel = model;
+                        runOnUiThread(new Runnable() {
+                            @Override
+                            public void run() {
+                                talk.setText("点击说话（中文）");
+                                talk.setEnabled(true);
+                            }
+                        });
+                    }
+                },
+                new StorageService.OnErrorListener() {
+                    @Override
+                    public void onError(Exception e) {
+                        runOnUiThread(new Runnable() {
+                            @Override
+                            public void run() {
+                                talk.setText("语音模型加载失败");
+                                Toast.makeText(MainActivity.this,
+                                        "模型加载失败: " + e.getMessage(),
+                                        Toast.LENGTH_LONG).show();
+                            }
+                        });
+                    }
+                });
+    }
+
+    private void startRec() {
+        if (voskModel == null) {
+            Toast.makeText(this, "模型还在加载", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO)
+                != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO},
+                    REQ_AUDIO_PERM);
+            return;
+        }
+        recording = true;
+        talk.setText("正在听… 说完点这里");
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                AudioRecord ar = null;
+                Recognizer rec = null;
+                String text = "";
+                try {
+                    int rate = 16000;
+                    int bufSize = AudioRecord.getMinBufferSize(rate,
+                            AudioFormat.CHANNEL_IN_MONO,
+                            AudioFormat.ENCODING_PCM_16BIT);
+                    if (bufSize <= 0) {
+                        bufSize = 8192;
+                    }
+                    ar = new AudioRecord(MediaRecorder.AudioSource.MIC, rate,
+                            AudioFormat.CHANNEL_IN_MONO,
+                            AudioFormat.ENCODING_PCM_16BIT, bufSize * 2);
+                    rec = new Recognizer(voskModel, rate);
+                    ar.startRecording();
+                    byte[] buf = new byte[4096];
+                    while (recording) {
+                        int n = ar.read(buf, 0, buf.length);
+                        if (n > 0) {
+                            rec.acceptWaveForm(buf, n);
+                        }
+                    }
+                    JSONObject j = new JSONObject(rec.getFinalResult());
+                    text = j.optString("text", "").replace(" ", "");
+                } catch (Exception e) {
+                    text = "";
+                    android.util.Log.e("TRANS", "rec err", e);
+                } finally {
+                    if (ar != null) {
+                        try {
+                            ar.stop();
+                        } catch (Exception ignored) {
+                        }
+                        ar.release();
+                    }
+                    if (rec != null) {
+                        rec.close();
+                    }
+                }
+                final String result = text;
+                runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        talk.setText("点击说话（中文）");
+                        if (result.length() > 0) {
+                            zhText.setText(result);
+                            translate(result);
+                        } else {
+                            Toast.makeText(MainActivity.this,
+                                    "没听清，再试一次", Toast.LENGTH_SHORT).show();
+                        }
+                    }
+                });
+            }
+        }).start();
+    }
+
+    private void stopRec() {
+        recording = false;
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int req, String[] perms, int[] results) {
+        if (req == REQ_AUDIO_PERM && results.length > 0
+                && results[0] == PackageManager.PERMISSION_GRANTED) {
+            startRec();
+        }
     }
 
     private void loadDict() {
@@ -266,47 +398,6 @@ public class MainActivity extends Activity {
         }
     }
 
-    private void startSpeech() {
-        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO)
-                != PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO},
-                    REQ_AUDIO_PERM);
-            return;
-        }
-        Intent i = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
-        i.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL,
-                RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
-        i.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "zh-CN");
-        i.putExtra(RecognizerIntent.EXTRA_PROMPT, "请说中文");
-        try {
-            startActivityForResult(i, REQ_SPEECH);
-        } catch (Exception e) {
-            Toast.makeText(this, "系统没有语音识别服务", Toast.LENGTH_LONG).show();
-        }
-    }
-
-    @Override
-    public void onRequestPermissionsResult(int req, String[] perms, int[] results) {
-        if (req == REQ_AUDIO_PERM && results.length > 0
-                && results[0] == PackageManager.PERMISSION_GRANTED) {
-            startSpeech();
-        }
-    }
-
-    @Override
-    protected void onActivityResult(int req, int res, Intent data) {
-        super.onActivityResult(req, res, data);
-        if (req == REQ_SPEECH && res == RESULT_OK && data != null) {
-            ArrayList<String> list = data.getStringArrayListExtra(
-                    RecognizerIntent.EXTRA_RESULTS);
-            if (list != null && !list.isEmpty()) {
-                String text = list.get(0);
-                zhText.setText(text);
-                translate(text);
-            }
-        }
-    }
-
     private void speakVi() {
         if (lastVi.length() == 0) {
             Toast.makeText(this, "先翻译一句", Toast.LENGTH_SHORT).show();
@@ -322,6 +413,7 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        recording = false;
         if (tts != null) {
             tts.shutdown();
         }
